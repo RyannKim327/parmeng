@@ -2,9 +2,14 @@ use macroquad::prelude::Vec2;
 use serde::{Deserialize, Serialize};
 
 use crate::config::*;
-use crate::data::layout::{PEN_MAX_X, PEN_MAX_Y, PEN_MIN_X, PEN_MIN_Y};
+use crate::data::layout::{
+    FARM_MAX_X, FARM_MAX_Y, FARM_MIN_X, FARM_MIN_Y, PEN_MAX_X, PEN_MAX_Y, PEN_MIN_X, PEN_MIN_Y,
+};
 use crate::data::{AnimalId, Passive};
 use crate::rng::Rng;
+use crate::world::World;
+
+const ANIMAL_RADIUS: f32 = 10.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum PetOutcome {
@@ -22,6 +27,7 @@ pub enum AnimalState {
     Grazing,
     Walking,
     Sleeping,
+    Chasing,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -71,27 +77,40 @@ impl Animal {
         self.id.def()
     }
 
-    /// Advances animation, wandering, hunger, and passive timer.
+    /// Advances animation, farm-wide wandering/chasing, hunger, and passive timer.
     /// Returns `true` on the tick when hunger drops to zero.
-    pub fn update(&mut self, dt: f32, rng: &mut Rng) -> bool {
+    pub fn update(&mut self, dt: f32, world: &World, rng: &mut Rng) -> bool {
         self.anim_time += dt;
         self.timer -= dt;
         let def = self.def();
 
-        if self.timer <= 0.0 {
+        if self.state != AnimalState::Chasing && self.timer <= 0.0 {
             match self.state {
                 AnimalState::Walking => {
                     self.state = AnimalState::Idle;
                     self.timer = rng.range(0.7, 2.0);
                 }
                 _ => {
-                    if rng.chance(0.62) {
-                        let (min, max) = pen_bounds();
-                        let tx = rng.range(min.x, max.x);
-                        let ty = rng.range(min.y + 6.0, max.y);
-                        self.target = [tx, ty];
-                        self.state = AnimalState::Walking;
-                        self.timer = rng.range(2.0, 5.0);
+                    if rng.chance(0.65) {
+                        let (min, max) = farm_bounds();
+                        let mut chosen = None;
+                        for _ in 0..8 {
+                            let tx = rng.range(min.x, max.x);
+                            let ty = rng.range(min.y, max.y);
+                            let cand = Vec2::new(tx, ty);
+                            if !world.aabb_solid(cand, ANIMAL_RADIUS) {
+                                chosen = Some([tx, ty]);
+                                break;
+                            }
+                        }
+                        if let Some(target) = chosen {
+                            self.target = target;
+                            self.state = AnimalState::Walking;
+                            self.timer = rng.range(2.5, 6.0);
+                        } else {
+                            self.state = AnimalState::Idle;
+                            self.timer = rng.range(1.0, 2.5);
+                        }
                     } else {
                         self.state = match rng.usize(3) {
                             0 => AnimalState::Grazing,
@@ -104,24 +123,40 @@ impl Animal {
             }
         }
 
-        if self.state == AnimalState::Walking {
+        if matches!(self.state, AnimalState::Walking | AnimalState::Chasing) {
             let current = self.vec();
             let target = Vec2::from(self.target);
             let delta = target - current;
-            if delta.length() > 2.0 {
-                let step = delta.normalize() * def.speed * dt;
+            let stop_dist = if self.state == AnimalState::Chasing {
+                4.0
+            } else {
+                2.0
+            };
+            if delta.length() > stop_dist {
+                let speed = if self.state == AnimalState::Chasing {
+                    (def.speed * 3.5).max(120.0)
+                } else {
+                    def.speed
+                };
+                let step = delta.normalize() * speed * dt;
                 let step = if step.length() > delta.length() {
                     delta
                 } else {
                     step
                 };
-                let mut next = current + step;
-                let (min, max) = pen_bounds();
+                let mut next = current;
+                world.move_box(&mut next, step, ANIMAL_RADIUS);
+                let (min, max) = farm_bounds();
                 next.x = next.x.clamp(min.x, max.x);
                 next.y = next.y.clamp(min.y, max.y);
                 self.facing_left = step.x < -0.01 || (step.x.abs() < 0.01 && self.facing_left);
+                let moved = next.distance(current);
                 self.pos = [next.x, next.y];
-            } else {
+                if self.state == AnimalState::Walking && moved < step.length() * 0.2 {
+                    self.state = AnimalState::Idle;
+                    self.timer = rng.range(0.5, 1.5);
+                }
+            } else if self.state == AnimalState::Walking {
                 self.state = AnimalState::Grazing;
                 self.timer = rng.range(1.0, 3.0);
             }
@@ -169,6 +204,19 @@ impl Animal {
         let def = self.def();
         format!("{}: {}", def.ability_name(), def.ability_description())
     }
+}
+
+pub fn farm_bounds() -> (Vec2, Vec2) {
+    (
+        Vec2::new(
+            FARM_MIN_X as f32 * TILE + 14.0,
+            FARM_MIN_Y as f32 * TILE + 14.0,
+        ),
+        Vec2::new(
+            (FARM_MAX_X + 1) as f32 * TILE - 14.0,
+            (FARM_MAX_Y + 1) as f32 * TILE - 14.0,
+        ),
+    )
 }
 
 pub fn pen_bounds() -> (Vec2, Vec2) {

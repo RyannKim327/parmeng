@@ -1,6 +1,7 @@
 use macroquad::prelude::Vec2;
 use serde::{Deserialize, Serialize};
 
+use crate::config::{DRY_GROWTH_RATE, DRY_STRESS_MULTIPLIER, DRY_WITHER_MULTIPLIER};
 use crate::data::CropId;
 use crate::data::items::ItemId;
 use crate::rng::Rng;
@@ -12,11 +13,20 @@ pub struct Plot {
     pub col: usize,
     pub row: usize,
     pub crop: Option<CropId>,
-    /// Seconds of watered growth accumulated.
+    /// Seconds of watered-equivalent growth accumulated.
     pub growth: f32,
     pub tilled: bool,
-    /// Seconds of moisture left. Growth pauses at zero.
+    /// Seconds of moisture left. Growth slows down at zero.
     pub water_remaining: f32,
+    /// Consecutive seconds spent dry while growing.
+    #[serde(default)]
+    pub dry_secs: f32,
+    /// True once prolonged drought has degraded this crop's harvest value.
+    #[serde(default)]
+    pub stressed: bool,
+    /// True if neglected so long that the plant withered and died.
+    #[serde(default)]
+    pub withered: bool,
 }
 
 impl Plot {
@@ -28,6 +38,9 @@ impl Plot {
             growth: 0.0,
             tilled: false,
             water_remaining: 0.0,
+            dry_secs: 0.0,
+            stressed: false,
+            withered: false,
         }
     }
 
@@ -43,6 +56,9 @@ impl Plot {
     }
 
     pub fn is_mature(&self) -> bool {
+        if self.withered {
+            return false;
+        }
         match self.crop {
             Some(crop) => crop.def().is_mature(self.growth),
             None => false,
@@ -53,6 +69,18 @@ impl Plot {
         self.water_remaining > 0.0
     }
 
+    pub fn stress_threshold(&self) -> f32 {
+        self.crop
+            .map(|c| c.def().water_secs * DRY_STRESS_MULTIPLIER)
+            .unwrap_or(0.0)
+    }
+
+    pub fn wither_threshold(&self) -> f32 {
+        self.crop
+            .map(|c| c.def().water_secs * DRY_WITHER_MULTIPLIER)
+            .unwrap_or(0.0)
+    }
+
     pub fn stage(&self) -> Option<usize> {
         self.crop.map(|crop| crop.def().stage(self.progress()))
     }
@@ -61,8 +89,15 @@ impl Plot {
         if self.crop.is_none() {
             return "Empty";
         }
+        if self.withered {
+            return "Withered";
+        }
         if self.is_mature() {
-            return "Mature";
+            return if self.stressed {
+                "Mature (Wilted)"
+            } else {
+                "Mature"
+            };
         }
         match self.stage().unwrap_or(0) {
             0 => "Seed",
@@ -75,24 +110,41 @@ impl Plot {
 
     pub fn remaining_secs(&self) -> f32 {
         match self.crop {
-            Some(crop) => (crop.def().grow_secs - self.growth).max(0.0),
-            None => 0.0,
+            Some(crop) if !self.withered => (crop.def().grow_secs - self.growth).max(0.0),
+            _ => 0.0,
         }
     }
 
-    /// Advance growth. `growth_mult` comes from the animal passive system.
+    /// Advance growth. Watered crops grow at full speed; dry crops grow at
+    /// `DRY_GROWTH_RATE`, and prolonged drought stresses value or withers them.
     pub fn update(&mut self, dt: f32, growth_mult: f32) {
-        if self.crop.is_none() {
+        let Some(crop) = self.crop else {
+            return;
+        };
+        if self.withered || self.is_mature() {
+            self.water_remaining = (self.water_remaining - dt).max(0.0);
             return;
         }
-        if self.water_remaining > 0.0 {
-            // Only the portion of `dt` that was still watered contributes growth.
-            let watered = self.water_remaining.min(dt);
-            self.water_remaining = (self.water_remaining - dt).max(0.0);
+
+        let watered = self.water_remaining.min(dt);
+        let dry = (dt - watered).max(0.0);
+        self.water_remaining = (self.water_remaining - dt).max(0.0);
+        let mult = growth_mult.max(0.0);
+
+        if watered > 0.0 {
+            self.growth = (self.growth + watered * mult).min(crop.def().grow_secs);
+        }
+        if dry > 0.0 && !self.is_mature() {
+            self.growth =
+                (self.growth + dry * DRY_GROWTH_RATE * mult).min(crop.def().grow_secs);
             if !self.is_mature() {
-                let crop = self.crop.unwrap();
-                self.growth =
-                    (self.growth + watered * growth_mult.max(0.0)).min(crop.def().grow_secs);
+                self.dry_secs += dry;
+                if self.dry_secs >= self.wither_threshold() {
+                    self.withered = true;
+                    self.stressed = true;
+                } else if self.dry_secs >= self.stress_threshold() {
+                    self.stressed = true;
+                }
             }
         }
     }
@@ -111,33 +163,51 @@ impl Plot {
             self.crop = Some(crop);
             self.growth = 0.0;
             self.water_remaining = 0.0;
+            self.dry_secs = 0.0;
+            self.stressed = false;
+            self.withered = false;
             true
         } else {
             false
         }
     }
 
-    /// Applies one watering. Returns false for empty or already-mature plots.
+    /// Applies one watering. Resets dry streak so the crop won't wither.
     pub fn water(&mut self) -> bool {
         match self.crop {
-            Some(crop) if !self.is_mature() => {
+            Some(crop) if !self.withered && !self.is_mature() => {
                 self.water_remaining = crop.def().water_secs;
+                self.dry_secs = 0.0;
                 true
             }
             _ => false,
         }
     }
 
-    /// Harvest a mature crop. `yield_mult` comes from soil-improving animals,
-    /// while `mutation_chance` comes from an active goat. The amount harvested
-    /// is rolled from the crop's `yield_min..=yield_max` range.
+    /// Removes a dead withered plant, leaving the bed tilled for replanting.
+    pub fn clear_withered(&mut self) -> Option<CropId> {
+        if !self.withered {
+            return None;
+        }
+        let crop = self.crop.take();
+        self.growth = 0.0;
+        self.water_remaining = 0.0;
+        self.dry_secs = 0.0;
+        self.stressed = false;
+        self.withered = false;
+        self.tilled = true;
+        crop
+    }
+
+    /// Harvest a mature crop. Stressed crops yield lower-value `Wilted`
+    /// produce and cannot mutate into Golden crops.
     pub fn harvest(
         &mut self,
         yield_mult: f32,
         mutation_chance: f32,
         rng: &mut Rng,
     ) -> Option<(ItemId, u32)> {
-        if !self.is_mature() {
+        if !self.is_mature() || self.withered {
             return None;
         }
         let crop = self.crop?;
@@ -146,7 +216,9 @@ impl Plot {
         let qty = (base as f32 * (1.0 + yield_mult.max(0.0)))
             .round()
             .max(1.0) as u32;
-        let item = if mutation_chance > 0.0 && rng.chance(mutation_chance.clamp(0.0, 1.0)) {
+        let item = if self.stressed {
+            ItemId::wilted_for(crop)
+        } else if mutation_chance > 0.0 && rng.chance(mutation_chance.clamp(0.0, 1.0)) {
             ItemId::golden_for(crop)
         } else {
             ItemId::produce_for(crop)
@@ -154,6 +226,9 @@ impl Plot {
         self.crop = None;
         self.growth = 0.0;
         self.water_remaining = 0.0;
+        self.dry_secs = 0.0;
+        self.stressed = false;
+        self.withered = false;
         // Harvesting leaves the bed tilled and ready to replant.
         self.tilled = true;
         Some((item, qty))

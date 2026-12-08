@@ -39,6 +39,13 @@ pub const CAN_WATER_PER_USE: u32 = 1;
 pub const CAN_UPGRADE_AMOUNT: u32 = 5;
 pub const CAN_UPGRADE_BASE_PRICE: u32 = 150;
 
+/// Unwatered crops keep growing at this fraction of normal speed.
+pub const DRY_GROWTH_RATE: f32 = 0.25;
+/// Multiples of `water_secs` spent dry before a crop loses value or withers.
+pub const DRY_STRESS_MULTIPLIER: f32 = 1.25;
+pub const DRY_WITHER_MULTIPLIER: f32 = 3.0;
+pub const WILTED_PRICE_DIVISOR: u32 = 2;
+
 /// Real seconds for one in-game day.
 pub const DAY_LENGTH_SECS: f32 = 300.0;
 pub const START_HOUR: f32 = 8.0;
@@ -48,6 +55,7 @@ pub const SAVE_VERSION: u32 = 1;
 
 pub const MAX_ANIMALS: usize = 8;
 pub const MAX_PLOT_STAGE: usize = 4;
+pub const BACKPACK_SLOTS: usize = 16;
 
 /// A pet activates an animal's passive for this random window (1-5 minutes).
 pub const ANIMAL_PASSIVE_MIN_SECS: f32 = 60.0;
@@ -66,10 +74,11 @@ pub const PEST_MIN_SECS: f32 = 35.0;
 pub const PEST_MAX_SECS: f32 = 75.0;
 pub const PEST_DAMAGE_FRACTION: f32 = 0.30;
 pub const PEST_VISIBLE_SECS: f32 = 3.5;
+/// Seconds before an unstopped crow or rat nibbles a crop.
+pub const PEST_RAID_SECS: f32 = 4.5;
 
 /// Crop robbers go after whole plants, not just a nibble.
 pub const ROBBER_MIN_SECS: f32 = 90.0;
-
 pub const ROBBER_MAX_SECS: f32 = 180.0;
 /// Seconds before an unguarded robber finishes stealing a crop.
-pub const ROBBER_HEIST_SECS: f32 = 6.0;
+pub const ROBBER_HEIST_SECS: f32 = 7.0;

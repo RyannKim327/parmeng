@@ -6,7 +6,7 @@
 use macroquad::prelude::Vec2;
 use serde::{Deserialize, Serialize};
 
-use crate::animals::{self, Animal, PetOutcome};
+use crate::animals::{self, Animal, AnimalState, PetOutcome};
 use crate::config::*;
 use crate::data::layout::*;
 use crate::data::{AnimalId, CropId, ItemId, VehicleKind};
@@ -101,6 +101,8 @@ pub struct Game {
     pub next_pest_in: f32,
     #[serde(default = "default_robber_delay")]
     pub next_robber_in: f32,
+    #[serde(default)]
+    pub held_crop: Option<ItemId>,
     #[serde(skip)]
     pub autosave_in: f32,
     #[serde(skip)]
@@ -119,14 +121,21 @@ fn default_robber_delay() -> f32 {
     120.0
 }
 
-const FEED_ORDER: [ItemId; 6] = [
-    ItemId::Wheat,
-    ItemId::Carrot,
-    ItemId::Potato,
-    ItemId::Tomato,
-    ItemId::Corn,
-    ItemId::Pumpkin,
-];
+fn crop_nutrition(item: ItemId) -> f32 {
+    let base = match item.crop() {
+        Some(CropId::Wheat) => ANIMAL_HUNGER_PER_FEED,
+        Some(CropId::Carrot) => 0.60,
+        Some(CropId::Potato) => 0.70,
+        Some(CropId::Tomato) => 0.85,
+        Some(CropId::Corn | CropId::Pumpkin) => 1.0,
+        None => ANIMAL_HUNGER_PER_FEED,
+    };
+    if item.is_wilted() {
+        (base * 0.65).max(0.25)
+    } else {
+        base
+    }
+}
 
 fn format_duration(secs: f32) -> String {
     let total = secs.ceil().max(0.0) as u32;
@@ -162,6 +171,7 @@ impl Game {
             pests: Vec::new(),
             next_pest_in: 60.0,
             next_robber_in: 120.0,
+            held_crop: None,
             autosave_in: AUTOSAVE_SECS,
             autosave_due: false,
             messages: Vec::new(),
@@ -288,8 +298,31 @@ impl Game {
             .iter()
             .map(|plot| animals::effects_at(&self.animals, plot.center()))
             .collect();
+        let mut newly_stressed = Vec::new();
+        let mut newly_withered = Vec::new();
         for (plot, effect) in self.plots.iter_mut().zip(effects) {
+            let was_stressed = plot.stressed;
+            let was_withered = plot.withered;
             plot.update(dt, effect.growth_mult);
+            if let Some(crop) = plot.crop {
+                if !was_withered && plot.withered {
+                    newly_withered.push(crop.def().name);
+                } else if !was_stressed && plot.stressed {
+                    newly_stressed.push(crop.def().name);
+                }
+            }
+        }
+        for name in newly_stressed {
+            self.toast(
+                format!("{name} is wilting from lack of water — its value dropped!"),
+                (236, 174, 108),
+            );
+        }
+        for name in newly_withered {
+            self.toast(
+                format!("{name} withered from drought!"),
+                (236, 118, 108),
+            );
         }
     }
 
@@ -318,13 +351,47 @@ impl Game {
     fn update_animals(&mut self, dt: f32) {
         let mut starved = Vec::new();
         for animal in &mut self.animals {
-            if animal.update(dt, &mut self.rng) {
+            let chase_target = if animal.is_passive_active() {
+                let pos = animal.vec();
+                let radius = animal.def().radius;
+                match animal.id {
+                    AnimalId::Dog => self
+                        .pests
+                        .iter()
+                        .filter(|p| p.kind == PestKind::Robber)
+                        .map(|p| (pos.distance(Vec2::from(p.pos)), p.pos))
+                        .filter(|(d, _)| *d <= radius)
+                        .min_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal))
+                        .map(|(_, p)| p),
+                    AnimalId::Cat => self
+                        .pests
+                        .iter()
+                        .filter(|p| matches!(p.kind, PestKind::Crow | PestKind::Rat))
+                        .map(|p| (pos.distance(Vec2::from(p.pos)), p.pos))
+                        .filter(|(d, _)| *d <= radius)
+                        .min_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal))
+                        .map(|(_, p)| p),
+                    _ => None,
+                }
+            } else {
+                None
+            };
+
+            if let Some(target) = chase_target {
+                animal.state = AnimalState::Chasing;
+                animal.target = target;
+            } else if animal.state == AnimalState::Chasing {
+                animal.state = AnimalState::Idle;
+                animal.timer = 0.5;
+            }
+
+            if animal.update(dt, &self.world, &mut self.rng) {
                 starved.push(animal.def().name);
             }
         }
         for name in starved {
             self.toast(
-                format!("Your {name} is starving! Feed it crops like Wheat."),
+                format!("Your {name} is starving! Feed it crops from your Backpack."),
                 (236, 150, 118),
             );
         }
@@ -332,30 +399,50 @@ impl Game {
 
     fn update_pests(&mut self, dt: f32) {
         let mut stolen_plots = Vec::new();
-        let mut guarded_robbers = Vec::new();
+        let mut nibbled_plots = Vec::new();
+        let mut chased_indices = Vec::new();
+        let mut chased_msgs: Vec<String> = Vec::new();
 
         for (i, pest) in self.pests.iter_mut().enumerate() {
+            let pest_pos = Vec2::from(pest.pos);
+            let caught_by = match pest.kind {
+                PestKind::Robber => self.animals.iter().find(|a| {
+                    a.id == AnimalId::Dog && a.is_passive_active() && a.vec().distance(pest_pos) <= 28.0
+                }),
+                PestKind::Crow | PestKind::Rat => self.animals.iter().find(|a| {
+                    a.id == AnimalId::Cat && a.is_passive_active() && a.vec().distance(pest_pos) <= 28.0
+                }),
+            };
+            if let Some(chaser) = caught_by {
+                chased_indices.push(i);
+                let msg = match (chaser.id, pest.kind) {
+                    (AnimalId::Dog, PestKind::Robber) => {
+                        "Your dog chased off a crop robber!".to_string()
+                    }
+                    (AnimalId::Cat, PestKind::Crow) => "Your cat chased the crow away!".to_string(),
+                    (AnimalId::Cat, PestKind::Rat) => "Your cat chased the rat away!".to_string(),
+                    _ => "An animal chased off a pest!".to_string(),
+                };
+                chased_msgs.push(msg);
+                continue;
+            }
+
             pest.timer -= dt;
-            if pest.kind == PestKind::Robber
+            if pest.timer <= 0.0
                 && let Some(plot_idx) = pest.target_plot
-                && let Some(plot) = self.plots.get(plot_idx)
             {
-                let effects = animals::effects_at(&self.animals, plot.center());
-                if effects.guardian > 0.0 && self.rng.chance(effects.guardian) {
-                    guarded_robbers.push(i);
-                    continue;
-                }
-                if pest.timer <= 0.0 {
-                    stolen_plots.push(plot_idx);
+                match pest.kind {
+                    PestKind::Robber => stolen_plots.push(plot_idx),
+                    PestKind::Crow | PestKind::Rat => nibbled_plots.push(plot_idx),
                 }
             }
         }
 
-        if !guarded_robbers.is_empty() {
-            for idx in guarded_robbers.into_iter().rev() {
-                self.pests.remove(idx);
-            }
-            self.toast("Your dog chased off a crop robber!", (150, 220, 150));
+        for idx in chased_indices.into_iter().rev() {
+            self.pests.remove(idx);
+        }
+        for msg in chased_msgs {
+            self.toast(msg, (150, 220, 150));
         }
 
         for plot_idx in stolen_plots {
@@ -368,6 +455,19 @@ impl Game {
                 self.toast(
                     format!("A crop robber stole your {}!", crop.def().name),
                     (236, 130, 110),
+                );
+            }
+        }
+
+        for plot_idx in nibbled_plots {
+            if let Some(plot) = self.plots.get_mut(plot_idx)
+                && let Some(crop) = plot.crop
+                && !plot.is_mature()
+            {
+                plot.pest_damage(PEST_DAMAGE_FRACTION);
+                self.toast(
+                    format!("Pests nibbled your {}!", crop.def().name),
+                    (236, 146, 120),
                 );
             }
         }
@@ -392,7 +492,14 @@ impl Game {
             .plots
             .iter()
             .enumerate()
-            .filter(|(_, plot)| plot.crop.is_some() && !plot.is_mature())
+            .filter(|(i, plot)| {
+                plot.crop.is_some()
+                    && !plot.is_mature()
+                    && !self.pests.iter().any(|pest| {
+                        matches!(pest.kind, PestKind::Crow | PestKind::Rat)
+                            && pest.target_plot == Some(*i)
+                    })
+            })
             .map(|(i, _)| i)
             .collect();
         if candidates.is_empty() {
@@ -400,37 +507,31 @@ impl Game {
         }
         let index = candidates[self.rng.usize(candidates.len())];
         let center = self.plots[index].center();
-        let effects = animals::effects_at(&self.animals, center);
-
-        if effects.guardian > 0.0 && self.rng.chance(effects.guardian) {
-            self.toast("Your dog chased off a crop thief!", (150, 220, 150));
-            return;
-        }
-        if effects.pest_control > 0.0 && self.rng.chance(effects.pest_control) {
-            self.toast("Your cat caught a pest!", (150, 220, 150));
-            return;
-        }
-
-        let crop = self.plots[index].crop;
-        self.plots[index].pest_damage(PEST_DAMAGE_FRACTION);
         let kind = if self.rng.chance(0.5) {
             PestKind::Crow
         } else {
             PestKind::Rat
         };
+        let pest_name = match kind {
+            PestKind::Crow => "crow",
+            PestKind::Rat => "rat",
+            PestKind::Robber => "pest",
+        };
         self.pests
-            .push(Pest::new([center.x, center.y - 20.0], kind));
-        if let Some(crop) = crop {
+            .push(Pest::new_pest_raid([center.x, center.y - 20.0], kind, index));
+        if let Some(crop) = self.plots[index].crop {
             self.toast(
-                format!("Pests nibbled your {}!", crop.def().name),
+                format!(
+                    "A {pest_name} is raiding your {}! Cat or E/Space can chase it off!",
+                    crop.def().name
+                ),
                 (236, 146, 120),
             );
         }
     }
 
-    /// A crop robber targets an entire plant. An active dog guardian (or, less
-    /// often, a cat) can chase the robber away before it starts the heist;
-    /// otherwise the robber lingers briefly so the owner can chase it off.
+    /// A crop robber targets an entire plant. Active dogs chase robbers off
+    /// across the farm; otherwise the owner can chase them off before the heist finishes.
     fn try_crop_robber(&mut self) {
         let candidates: Vec<usize> = self
             .plots
@@ -450,23 +551,12 @@ impl Game {
         }
         let index = candidates[self.rng.usize(candidates.len())];
         let center = self.plots[index].center();
-        let effects = animals::effects_at(&self.animals, center);
-
-        if effects.guardian > 0.0 && self.rng.chance(effects.guardian) {
-            self.toast("Your dog chased off a crop robber!", (150, 220, 150));
-            return;
-        }
-        if effects.pest_control > 0.0 && self.rng.chance(effects.pest_control * 0.25) {
-            self.toast("Your cat startled the crop robber!", (150, 220, 150));
-            return;
-        }
-
         self.pests
             .push(Pest::new_robber([center.x, center.y - 20.0], index));
         if let Some(crop) = self.plots[index].crop {
             self.toast(
                 format!(
-                    "A crop robber is after your {}! Chase them off!",
+                    "A crop robber is after your {}! Dog or E/Space can chase them off!",
                     crop.def().name
                 ),
                 (236, 130, 110),
@@ -656,6 +746,16 @@ impl Game {
         let tool = self.selected_tool();
         let center = self.plots[index].center();
 
+        if self.plots[index].withered {
+            if let Some(crop) = self.plots[index].clear_withered() {
+                self.toast(
+                    format!("Cleared withered {}.", crop.def().name),
+                    (200, 170, 130),
+                );
+            }
+            return;
+        }
+
         if self.plots[index].is_mature() {
             let effect = animals::effects_at(&self.animals, center);
             let harvested = self.plots[index].harvest(
@@ -669,6 +769,11 @@ impl Game {
                     self.toast(
                         format!("Goat mutation! {} ×{}", item.name(), qty),
                         (248, 210, 96),
+                    );
+                } else if item.is_wilted() {
+                    self.toast(
+                        format!("Harvested {} ×{} (reduced value from drought)", item.name(), qty),
+                        (230, 168, 118),
                     );
                 } else {
                     self.toast(
@@ -744,6 +849,12 @@ impl Game {
                     );
                 }
             }
+            SelectedTool::Backpack => {
+                self.toast(
+                    "Select Hoe (1), Watering Can (2), or Seeds (3-8) to work plots.",
+                    (210, 200, 170),
+                );
+            }
         }
     }
 
@@ -770,28 +881,58 @@ impl Game {
         );
     }
 
-    pub fn find_feed_crop(&self) -> Option<ItemId> {
-        FEED_ORDER
-            .into_iter()
-            .find(|item| self.inventory.count(*item) > 0)
+    pub fn active_feed_crop(&self) -> Option<ItemId> {
+        self.held_crop
+            .filter(|item| item.is_produce() && self.inventory.count(*item) > 0)
+    }
+
+    pub fn select_feed_crop(&mut self, item: Option<ItemId>) {
+        match item {
+            Some(item) if item.is_produce() && self.inventory.count(item) > 0 => {
+                self.held_crop = Some(item);
+                self.ui.hotbar = HOTBAR_SLOTS - 1;
+            }
+            _ => {
+                self.held_crop = None;
+            }
+        }
     }
 
     fn interact_animal(&mut self, index: usize) {
         let Some(animal) = self.animals.get(index) else {
             return;
         };
-        let hungry = animal.is_hungry();
-        if hungry && let Some(food) = self.find_feed_crop() {
-            self.inventory.remove(food, 1);
-            let animal = &mut self.animals[index];
-            animal.feed(ANIMAL_HUNGER_PER_FEED);
-            let name = animal.def().name;
-            let pct = (animal.hunger * 100.0).round() as u32;
-            self.toast(
-                format!("Fed {name} 1 {} (hunger {pct}%).", food.name()),
-                (170, 224, 150),
-            );
-            return;
+        let wants_feed = self.selected_tool() == SelectedTool::Backpack;
+        if wants_feed {
+            if let Some(food) = self.active_feed_crop() {
+                if animal.hunger < 0.99 {
+                    self.inventory.remove(food, 1);
+                    if self.inventory.count(food) == 0 {
+                        self.held_crop = None;
+                    }
+                    let nutrition = crop_nutrition(food);
+                    let animal = &mut self.animals[index];
+                    animal.feed(nutrition);
+                    let name = animal.def().name;
+                    let pct = (animal.hunger * 100.0).round() as u32;
+                    self.toast(
+                        format!("Fed {name} 1 {} (hunger {pct}%).", food.name()),
+                        (170, 224, 150),
+                    );
+                    return;
+                }
+            } else if animal.is_hungry() {
+                let name = animal.def().name;
+                if animal.hunger <= 0.0 {
+                    self.toast(
+                        format!(
+                            "{name} is starving! Open Backpack (Tab) to choose a crop to feed."
+                        ),
+                        (236, 150, 120),
+                    );
+                    return;
+                }
+            }
         }
 
         let Some(animal) = self.animals.get_mut(index) else {
@@ -825,7 +966,7 @@ impl Game {
             PetOutcome::Starving => {
                 self.toast(
                     format!(
-                        "{} is starving! Harvest crops like Wheat to feed it.",
+                        "{} is starving! Choose a crop in Backpack (Tab) to feed via slot 9.",
                         def.name
                     ),
                     (236, 150, 120),
@@ -917,6 +1058,10 @@ impl Game {
                 let item = ItemId::seed_for(crop);
                 format!("{} ×{}", item.name(), self.inventory.count(item))
             }
+            SelectedTool::Backpack => match self.active_feed_crop() {
+                Some(item) => format!("Backpack: {} ×{}", item.name(), self.inventory.count(item)),
+                None => "Backpack Slot (empty — Tab to choose crop)".to_string(),
+            },
         }
     }
 
@@ -942,7 +1087,10 @@ impl Game {
             return match target {
                 Target::Plot(index) => {
                     let plot = &self.plots[index];
-                    if plot.is_mature() {
+                    if plot.withered {
+                        let crop = plot.crop.map(|c| c.def().name).unwrap_or("crop");
+                        Some(format!("[E/Space] Clear withered {crop}"))
+                    } else if plot.is_mature() {
                         let crop = plot.crop.map(|c| c.def().name).unwrap_or("crop");
                         Some(format!("[E/Space] Harvest {crop}"))
                     } else if plot.crop.is_none() && !plot.tilled {
@@ -982,16 +1130,26 @@ impl Game {
                         return Some("[E/Space] Pet animal".to_string());
                     };
                     let name = animal.def().name;
-                    if animal.is_hungry() {
-                        if let Some(food) = self.find_feed_crop() {
-                            return Some(format!("[E/Space] Feed {name} ({})", food.name()));
+                    if self.selected_tool() == SelectedTool::Backpack {
+                        if let Some(food) = self.active_feed_crop() {
+                            if animal.hunger < 0.99 {
+                                return Some(format!("[E/Space] Feed {name} 1 {}", food.name()));
+                            }
+                            return Some(format!("[E/Space] Pet {name} (full)"));
                         }
                         if animal.hunger <= 0.0 {
-                            return Some(format!("[E/Space] Pet {name} (needs crops!)"));
+                            return Some(format!(
+                                "[E/Space] {name} needs food (Tab: choose crop)"
+                            ));
                         }
+                        return Some(format!("[E/Space] Pet {name} (Tab: choose crop)"));
                     }
-                    if !animal.is_passive_active() && animal.hunger > 0.0 {
+                    if animal.hunger <= 0.0 {
+                        Some(format!("[E/Space] Pet {name} (starving — feed via Tab+9)"))
+                    } else if !animal.is_passive_active() {
                         Some(format!("[E/Space] Pet {name} (activate passive)"))
+                    } else if animal.is_hungry() {
+                        Some(format!("[E/Space] Pet {name} (hungry — Tab+9 to feed)"))
                     } else {
                         Some(format!("[E/Space] Pet {name}"))
                     }
@@ -1167,6 +1325,9 @@ impl Game {
             }
         }
         if moved > 0 {
+            if self.held_crop.is_some_and(|item| self.inventory.count(item) == 0) {
+                self.held_crop = None;
+            }
             self.toast(
                 format!("Stored {moved} harvested items in the barn."),
                 (210, 225, 170),

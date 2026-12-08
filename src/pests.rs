@@ -29,6 +29,15 @@ impl Pest {
         }
     }
 
+    pub fn new_pest_raid(pos: [f32; 2], kind: PestKind, plot_index: usize) -> Self {
+        Self {
+            pos,
+            timer: crate::config::PEST_RAID_SECS,
+            kind,
+            target_plot: Some(plot_index),
+        }
+    }
+
     pub fn new_robber(pos: [f32; 2], plot_index: usize) -> Self {
         Self {
             pos,

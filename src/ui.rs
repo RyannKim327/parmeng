@@ -3,6 +3,7 @@
 use macroquad::prelude::*;
 
 use crate::animals::effects_at;
+use crate::config::BACKPACK_SLOTS;
 use crate::data::{CropId, ItemId};
 use crate::economy::ShopAction;
 use crate::game::{Game, Overlay, Target};
@@ -60,6 +61,8 @@ enum UiAction {
     CancelSell,
     Close,
     Hotbar(usize),
+    PickBackpackSlot(usize),
+    ClearHand,
 }
 
 // ---------------------------------------------------------------------------
@@ -117,6 +120,35 @@ fn storage_columns(panel: Rect) -> [Rect; 3] {
         Rect::new(panel.x + 32.0 + cw, top, cw, height),
         Rect::new(panel.x + 48.0 + cw * 2.0, top, cw, height),
     ]
+}
+
+fn backpack_slot_rects(col: Rect) -> Vec<Rect> {
+    let cols = 4;
+    let rows = BACKPACK_SLOTS.div_ceil(cols);
+    let pad_x = 12.0;
+    let gap = 6.0;
+    let top = col.y + 38.0;
+    let max_w = (col.w - pad_x * 2.0 - gap * (cols - 1) as f32) / cols as f32;
+    let max_h = (col.h - 110.0 - gap * (rows - 1) as f32) / rows as f32;
+    let size = max_w.min(max_h).max(28.0);
+    let grid_w = size * cols as f32 + gap * (cols - 1) as f32;
+    let start_x = col.x + (col.w - grid_w) * 0.5;
+    let mut out = Vec::with_capacity(BACKPACK_SLOTS);
+    for i in 0..BACKPACK_SLOTS {
+        let c = i % cols;
+        let r = i / cols;
+        out.push(Rect::new(
+            start_x + c as f32 * (size + gap),
+            top + r as f32 * (size + gap),
+            size,
+            size,
+        ));
+    }
+    out
+}
+
+fn clear_hand_button(col: Rect) -> Rect {
+    Rect::new(col.x + 12.0, col.y + col.h - 34.0, col.w - 24.0, 24.0)
 }
 
 fn storage_buttons(panel: Rect) -> Vec<(Rect, UiAction)> {
@@ -223,7 +255,18 @@ fn buttons(game: &Game, screen: Vec2) -> Vec<(Rect, UiAction)> {
                 out
             }
         }
-        Overlay::Inventory | Overlay::Help => vec![(close_button(panel), UiAction::Close)],
+        Overlay::Inventory => {
+            let cols = storage_columns(panel);
+            let mut out: Vec<(Rect, UiAction)> = backpack_slot_rects(cols[0])
+                .into_iter()
+                .enumerate()
+                .map(|(i, r)| (r, UiAction::PickBackpackSlot(i)))
+                .collect();
+            out.push((clear_hand_button(cols[0]), UiAction::ClearHand));
+            out.push((close_button(panel), UiAction::Close));
+            out
+        }
+        Overlay::Help => vec![(close_button(panel), UiAction::Close)],
     }
 }
 
@@ -302,7 +345,46 @@ fn execute(game: &mut Game, action: UiAction) {
             game.ui.pending_sell_all = false;
         }
         UiAction::Close => game.close_overlay(),
-        UiAction::Hotbar(i) => game.ui.hotbar = i.min(HOTBAR_SLOTS - 1),
+        UiAction::Hotbar(i) => {
+            let slot = i.min(HOTBAR_SLOTS - 1);
+            if slot == HOTBAR_SLOTS - 1
+                && game.ui.hotbar == slot
+                && game.active_feed_crop().is_none()
+            {
+                game.ui.overlay = Overlay::Inventory;
+            } else {
+                game.ui.hotbar = slot;
+            }
+        }
+        UiAction::PickBackpackSlot(slot) => {
+            let items: Vec<(ItemId, u32)> = game
+                .inventory
+                .items
+                .iter()
+                .filter(|(_, q)| **q > 0)
+                .map(|(i, q)| (*i, *q))
+                .collect();
+            if let Some((item, _)) = items.get(slot).copied() {
+                if item.is_produce() {
+                    if game.active_feed_crop() == Some(item) {
+                        game.select_feed_crop(None);
+                        game.toast("Cleared Backpack slot 9.", (200, 195, 170));
+                    } else {
+                        game.select_feed_crop(Some(item));
+                        game.toast(
+                            format!("Selected {} in slot 9 for feeding.", item.name()),
+                            (170, 224, 150),
+                        );
+                    }
+                } else if let Some(crop) = item.crop() {
+                    game.ui.hotbar = 2 + crop.index();
+                    game.toast(format!("Selected {}.", item.name()), (200, 220, 170));
+                }
+            }
+        }
+        UiAction::ClearHand => {
+            game.select_feed_crop(None);
+        }
     }
 }
 
@@ -441,6 +523,20 @@ fn draw_hotbar(game: &Game, screen: Vec2) {
                     if count > 0 { c_text() } else { c_red() },
                 );
             }
+            SelectedTool::Backpack => {
+                if let Some(item) = game.active_feed_crop() {
+                    let count = game.inventory.count(item);
+                    draw_text(
+                        format!("×{count}"),
+                        rect.x + 32.0,
+                        rect.y + 54.0,
+                        12.0,
+                        c_green(),
+                    );
+                } else {
+                    draw_text("Bag", rect.x + 17.0, rect.y + 54.0, 11.0, c_muted());
+                }
+            }
         }
     }
 
@@ -524,27 +620,40 @@ fn draw_context_panel(game: &Game, assets: &Assets, screen: Vec2) {
                     15.0,
                     c_text(),
                 );
-                let water = if plot.is_mature() {
-                    "Ready to harvest".to_string()
-                } else if plot.is_watered() {
-                    format!("Watered: {:.0}s left", plot.water_remaining)
-                } else {
-                    "Dry — growth paused".to_string()
-                };
-                draw_text(
-                    &water,
-                    panel.x + 14.0,
-                    panel.y + 92.0,
-                    15.0,
-                    if plot.is_mature() {
-                        c_gold()
-                    } else if plot.is_watered() {
-                        c_blue()
+                let (water, water_color) = if plot.withered {
+                    (
+                        "WITHERED — press E/Space to clear".to_string(),
+                        c_red(),
+                    )
+                } else if plot.is_mature() {
+                    if plot.stressed {
+                        (
+                            "Ready to harvest (Wilted — 50% value)".to_string(),
+                            c_red(),
+                        )
                     } else {
-                        c_red()
-                    },
-                );
-                if !plot.is_mature() {
+                        ("Ready to harvest".to_string(), c_gold())
+                    }
+                } else if plot.is_watered() {
+                    (
+                        format!("Watered: {:.0}s left", plot.water_remaining),
+                        c_blue(),
+                    )
+                } else if plot.stressed {
+                    let wither_left = (plot.wither_threshold() - plot.dry_secs).max(0.0);
+                    (
+                        format!("Wilting (50% value) · withers in {:.0}s", wither_left),
+                        c_red(),
+                    )
+                } else {
+                    let wilt_left = (plot.stress_threshold() - plot.dry_secs).max(0.0);
+                    (
+                        format!("Dry (25% growth) · wilts in {:.0}s", wilt_left),
+                        c_gold(),
+                    )
+                };
+                draw_text(&water, panel.x + 14.0, panel.y + 92.0, 14.0, water_color);
+                if !plot.is_mature() && !plot.withered {
                     draw_text(
                         format!("Matures in {:.0}s of watered growth", plot.remaining_secs()),
                         panel.x + 14.0,
@@ -649,7 +758,7 @@ fn draw_context_panel(game: &Game, assets: &Assets, screen: Vec2) {
                 hunger_color,
             );
             draw_text(
-                "E / Space: feed crops (like Wheat) when hungry, or pet.",
+                "E/Space: pet (1-8) · feed chosen crop (slot 9 via Tab).",
                 panel.x + 14.0,
                 panel.y + 136.0,
                 12.0,
@@ -693,6 +802,7 @@ fn animal_state_name(state: crate::animals::AnimalState) -> &'static str {
         crate::animals::AnimalState::Grazing => "grazing",
         crate::animals::AnimalState::Walking => "wandering",
         crate::animals::AnimalState::Sleeping => "sleeping",
+        crate::animals::AnimalState::Chasing => "chasing!",
     }
 }
 
@@ -960,12 +1070,7 @@ fn draw_inventory(game: &Game, panel: Rect) {
     panel_box(panel, true);
     draw_overlay_header(panel, "INVENTORY & CARGO", game.money);
     let cols = storage_columns(panel);
-    draw_item_column(
-        cols[0],
-        "BACKPACK",
-        game.inventory.items.iter().map(|(i, q)| (*i, *q)).collect(),
-        None,
-    );
+    draw_backpack_grid(game, cols[0]);
     draw_item_column(
         cols[1],
         "BARN STORAGE",
@@ -1005,6 +1110,127 @@ fn draw_inventory(game: &Game, panel: Rect) {
     draw_button(close, "Close", true, close.contains(mouse));
 }
 
+fn draw_backpack_grid(game: &Game, rect: Rect) {
+    draw_rectangle(rect.x, rect.y, rect.w, rect.h, rgba(20, 24, 34, 190));
+    draw_rectangle_lines(
+        rect.x,
+        rect.y,
+        rect.w,
+        rect.h,
+        1.0,
+        rgba(120, 118, 108, 140),
+    );
+    draw_text(
+        &format!("BACKPACK ({BACKPACK_SLOTS} SLOTS)"),
+        rect.x + 10.0,
+        rect.y + 22.0,
+        15.0,
+        c_gold(),
+    );
+
+    let items: Vec<(ItemId, u32)> = game
+        .inventory
+        .items
+        .iter()
+        .filter(|(_, q)| **q > 0)
+        .map(|(i, q)| (*i, *q))
+        .collect();
+    let slots = backpack_slot_rects(rect);
+    let mouse = Vec2::from(mouse_position());
+    let held = game.active_feed_crop();
+    let mut hovered_text: Option<String> = None;
+
+    for (i, slot) in slots.iter().enumerate() {
+        let hovered = slot.contains(mouse);
+        if let Some((item, qty)) = items.get(i).copied() {
+            let active = held == Some(item);
+            let bg = if active {
+                rgb(64, 74, 96)
+            } else if hovered {
+                rgb(52, 58, 76)
+            } else {
+                rgb(36, 40, 54)
+            };
+            draw_rectangle(slot.x, slot.y, slot.w, slot.h, bg);
+            draw_rectangle_lines(
+                slot.x,
+                slot.y,
+                slot.w,
+                slot.h,
+                if active { 2.0 } else { 1.0 },
+                if active {
+                    c_gold()
+                } else {
+                    rgba(140, 134, 118, 180)
+                },
+            );
+            let pad = (slot.w * 0.22).max(6.0);
+            draw_item_icon(
+                item,
+                Rect::new(
+                    slot.x + pad,
+                    slot.y + pad * 0.7,
+                    slot.w - pad * 2.0,
+                    slot.h - pad * 2.0,
+                ),
+            );
+            let qty_text = format!("×{qty}");
+            let qw = measure_text(&qty_text, None, 11, 1.0).width;
+            draw_text(
+                &qty_text,
+                slot.x + slot.w - qw - 3.0,
+                slot.y + slot.h - 4.0,
+                11.0,
+                c_text(),
+            );
+            if hovered {
+                hovered_text = Some(if item.is_produce() {
+                    format!("{} · click to hold in slot 9", item.name())
+                } else {
+                    format!("{} · click to equip seed", item.name())
+                });
+            }
+        } else {
+            // Blank backpack slot.
+            draw_rectangle(slot.x, slot.y, slot.w, slot.h, rgba(16, 19, 28, 220));
+            draw_rectangle_lines(
+                slot.x,
+                slot.y,
+                slot.w,
+                slot.h,
+                1.0,
+                rgba(86, 84, 78, 130),
+            );
+            if hovered {
+                hovered_text = Some("Empty slot".to_string());
+            }
+        }
+    }
+
+    let hint = hovered_text.as_deref().unwrap_or(
+        if held.is_some() {
+            "Slot 9 holds chosen crop for feeding."
+        } else {
+            "Click a crop to hold in slot 9 to feed."
+        },
+    );
+    draw_text(
+        hint,
+        rect.x + 12.0,
+        rect.y + rect.h - 44.0,
+        12.0,
+        c_muted(),
+    );
+
+    let clear_btn = clear_hand_button(rect);
+    draw_button(
+        clear_btn,
+        "Clear slot 9",
+        held.is_some(),
+        held.is_some() && clear_btn.contains(mouse),
+    );
+}
+
 fn draw_help(game: &Game, panel: Rect) {
     panel_box(panel, true);
     draw_overlay_header(panel, "HOW TO PLAY", game.money);
@@ -1018,10 +1244,10 @@ fn draw_help(game: &Game, panel: Rect) {
         ),
         ("Q", "Exit the truck while driving"),
         (
-            "1-8 / Mouse wheel",
-            "Select hoe, watering can, or seed type",
+            "1-9 / Mouse wheel",
+            "Select hoe, can, seeds, or Backpack hand slot (9)",
         ),
-        ("Tab / I", "Inventory, barn storage and truck cargo"),
+        ("Tab / I", "Backpack (blank slots — click crop to feed), barn & truck"),
         ("F5 / F9", "Save / load parmbel_save.json (autosaves every 1 min)"),
         ("F1", "Toggle this help"),
     ];
@@ -1037,8 +1263,8 @@ fn draw_help(game: &Game, panel: Rect) {
         "1. Buy seeds at the shop outside the farm gate.",
         "2. Till a plot with the hoe, plant seeds, then water (refill at well).",
         "3. Harvest, store in the barn, load the truck, and sell at market.",
-        "4. Pet animals (1-5m passive) & feed them crops like Wheat.",
-        "5. Buy a Dog to chase off crop robbers & a Goat for Golden crops!",
+        "4. Animals roam the farm: pet for 1-5m passive; choose crops in Tab for slot 9 to feed.",
+        "5. Dog chases crop robbers, Cat chases pests, Goat mutates Golden crops!",
     ];
     for line in objectives {
         draw_text(line, x, y, 15.0, c_text());
@@ -1182,6 +1408,20 @@ fn draw_tool_icon(tool: SelectedTool, rect: Rect, game: &Game) {
         }
         SelectedTool::Seed(crop) => {
             draw_seed_packet(crop, rect);
+        }
+        SelectedTool::Backpack => {
+            if let Some(item) = game.active_feed_crop() {
+                draw_item_icon(item, rect);
+            } else {
+                draw_rectangle_lines(
+                    rect.x + 2.0,
+                    rect.y + 2.0,
+                    rect.w - 4.0,
+                    rect.h - 4.0,
+                    1.5,
+                    rgba(140, 134, 118, 120),
+                );
+            }
         }
     }
 }

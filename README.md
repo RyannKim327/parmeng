@@ -21,9 +21,9 @@ working directory.
 | `WASD` / arrow keys | Move (or drive, while in the truck) |
 | `E` / `Space` | Interact / use tool / feed & pet animals / enter truck / chase pests |
 | `Q` | Exit the truck while driving |
-| `1`–`8` | Select hotbar slot (hoe, watering can, seeds) |
+| `1`–`9` | Select hotbar slot (hoe, watering can, seeds, Backpack hand) |
 | Mouse wheel | Cycle hotbar |
-| `Tab` / `I` | Toggle inventory |
+| `Tab` / `I` | Toggle inventory (blank Backpack slots — choose crop for slot 9) |
 | `F1` | Toggle help |
 | `Esc` | Close the open panel |
 | `F5` | Save (also autosaves every 1 minute) |
@@ -41,13 +41,13 @@ working directory.
 5. Carry produce to the **barn storage**, then **load the truck** parked on
    the road. You must drive it to the **marketplace** to sell — the backpack
    alone cannot be sold.
-6. Animals provide passive bonuses near crops when fed and petted (each pet
-   triggers a 1–5 minute passive window without stacking, and animals need
-   crops like Wheat to stay fed): the carabao boosts harvest **yield**, the
-   cow speeds **growth**, the dog **blocks pest raids and crop robbers**, the
-   cat lowers pest frequency, and the **goat** can mutate harvests into
-   higher-value **Golden** crops. Pests and crop robbers periodically attack
-   unguarded plots; press `E` or `Space` nearby to chase them away.
+6. Animals roam freely across the farm and provide passive bonuses when fed and
+   petted (each pet triggers a 1–5 minute passive window without stacking;
+   choose any harvested crop in the Backpack for slot `9` to feed them): the
+   carabao boosts harvest **yield**, the cow speeds **growth**, the **dog
+   chases crop robbers**, the **cat chases pests** (crows and rats), and the
+   **goat** can mutate harvests into higher-value **Golden** crops. You can also
+   press `E` or `Space` near pests or robbers to chase them off manually.
 7. Open the **gate** with `E` or `Space` to move between the farm and the road.
 
 Starter state: 4 wheat seeds, 100 money, a full 6-unit watering can, and an

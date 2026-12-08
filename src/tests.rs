@@ -3,14 +3,17 @@
 
 use macroquad::prelude::Vec2;
 
-use crate::animals::{self, Animal, PetOutcome};
+use crate::animals::{self, Animal, AnimalState, PetOutcome};
 use crate::config::*;
-use crate::data::layout::{GATE_MIN_X, GATE_POINT, GATE_Y, MARKET_POINT, STORAGE_POINT};
+use crate::data::layout::{
+    FARM_MAX_X, FARM_MAX_Y, FARM_MIN_X, FARM_MIN_Y, GATE_MIN_X, GATE_POINT, GATE_Y, MARKET_POINT,
+    PEN_MIN_X, STORAGE_POINT,
+};
 use crate::data::{AnimalId, CropId, ItemId, VehicleKind};
 use crate::economy::ShopAction;
 use crate::farming::{Plot, WateringCan};
 use crate::game::{Game, Overlay};
-use crate::input::{Dir, InputState};
+use crate::input::{Dir, HOTBAR_SLOTS, InputState};
 use crate::pests::PestKind;
 use crate::rng::Rng;
 use crate::world::{GameClock, World, tile_center};
@@ -176,7 +179,7 @@ fn animal_passives_aggregate_and_respect_radius() {
     assert!(near(effect.growth_mult, 1.15));
     assert!(near(effect.yield_bonus, 0.20));
     assert!(near(effect.guardian, 1.0));
-    assert!(near(effect.pest_control, 0.75));
+    assert!(near(effect.pest_control, 1.0));
     assert!(near(effect.mutation_chance, 0.35));
 
     let far = animals::effects_at(&nearby, pos + Vec2::new(600.0, 0.0));
@@ -239,8 +242,9 @@ fn petting_many_times_triggers_passive_once_for_random_1_to_5_minutes() {
 }
 
 #[test]
-fn animals_must_be_fed_crops_to_keep_passive() {
+fn animals_must_be_fed_chosen_crops_from_backpack_to_keep_passive() {
     let mut game = Game::new();
+    let world = World::new();
     let pos = game.player.vec();
     let mut cow = Animal::new(AnimalId::Cow, pos);
     cow.pet(&mut game.rng);
@@ -248,31 +252,46 @@ fn animals_must_be_fed_crops_to_keep_passive() {
 
     // Draining hunger to zero disables the passive and blocks petting activation.
     cow.hunger = 0.001;
-    let starved = cow.update(1.0, &mut game.rng);
+    let starved = cow.update(1.0, &world, &mut game.rng);
     assert!(starved);
     assert_eq!(cow.hunger, 0.0);
     assert!(!cow.is_passive_active());
     assert_eq!(cow.pet(&mut game.rng), PetOutcome::Starving);
 
-    // Interacting while holding Wheat feeds the animal first, then petting works.
+    // Player chooses Carrot (instead of Wheat) in Backpack slot 9 to feed.
     game.animals.push(cow);
-    game.inventory.add(ItemId::Wheat, 1);
+    game.inventory.add(ItemId::Wheat, 2);
+    game.inventory.add(ItemId::Carrot, 1);
     game.next_pest_in = 999.0;
     game.next_robber_in = 999.0;
+
+    assert!(game.active_feed_crop().is_none(), "slot 9 starts blank");
+    game.select_feed_crop(Some(ItemId::Carrot));
+    assert_eq!(game.ui.hotbar, HOTBAR_SLOTS - 1);
+    assert_eq!(game.active_feed_crop(), Some(ItemId::Carrot));
 
     let interact = InputState {
         interact: true,
         ..InputState::none()
     };
     game.update(0.016, &interact);
-    assert_eq!(game.inventory.count(ItemId::Wheat), 0);
-    assert!(game.animals[0].hunger > 0.4);
+    assert_eq!(game.inventory.count(ItemId::Carrot), 0);
+    assert_eq!(
+        game.inventory.count(ItemId::Wheat),
+        2,
+        "only the chosen Carrot should be fed"
+    );
+    assert!(
+        game.active_feed_crop().is_none(),
+        "slot 9 returns to blank once the chosen crop runs out"
+    );
+    assert!(game.animals[0].hunger > 0.5);
     assert!(
         !game.animals[0].is_passive_active(),
         "feeding restores hunger; petting activates passive"
     );
 
-    // Next interaction pets it (since it has no more food or is still hungry with no food).
+    // Next interaction pets it (slot 9 is now blank) and activates passive.
     game.update(0.016, &interact);
     assert!(game.animals[0].is_passive_active());
 }
@@ -306,44 +325,53 @@ fn goat_mutation_produces_higher_value_golden_crops() {
 }
 
 #[test]
-fn dog_blocks_the_scheduled_pest_raid() {
-    let mut game = Game::new();
-    game.plots
-        .iter_mut()
-        .for_each(|plot| *plot = Plot::new(plot.col, plot.row));
-    game.plots[0].till();
-    game.plots[0].plant(CropId::Wheat);
-    game.plots[0].growth = 5.0;
-    game.plots[0].water_remaining = 0.0;
+fn dog_chases_robbers_and_cat_chases_pests() {
+    // 1. Active dog chases off crop robbers from across the farm.
+    let mut dog_game = Game::new();
+    dog_game.plots[0].till();
+    dog_game.plots[0].plant(CropId::Wheat);
+    let plot_center = dog_game.plots[0].center();
+    let mut dog = Animal::new(AnimalId::Dog, plot_center + Vec2::new(220.0, 0.0));
+    dog.pet(&mut dog_game.rng);
+    dog_game.animals.push(dog);
+    dog_game.next_pest_in = 999.0;
+    dog_game.next_robber_in = 0.01;
+    dog_game.update(0.02, &InputState::none());
+    assert_eq!(dog_game.pests.len(), 1);
+    assert_eq!(dog_game.pests[0].kind, PestKind::Robber);
 
-    let center = game.plots[0].center();
-    let mut dog = Animal::new(AnimalId::Dog, center);
-    dog.pet(&mut game.rng);
-    game.animals.push(dog);
-    game.next_pest_in = 0.01;
-    game.update(0.02, &InputState::none());
+    // Dog sprints to chase the robber off before ROBBER_HEIST_SECS expires.
+    for _ in 0..35 {
+        dog_game.update(0.1, &InputState::none());
+    }
+    assert!(dog_game.pests.is_empty(), "dog should catch and chase the robber");
+    assert_eq!(dog_game.plots[0].crop, Some(CropId::Wheat));
 
-    assert!(game.pests.is_empty(), "guardian dog should stop the raid");
-    assert!(near(game.plots[0].growth, 5.0), "crop should be undamaged");
-}
+    // 2. Dog does NOT chase crows/rats; Cat chases pests!
+    let mut cat_game = Game::new();
+    cat_game.plots[0].till();
+    cat_game.plots[0].plant(CropId::Wheat);
+    cat_game.plots[0].growth = 5.0;
+    let mut dog_only = Animal::new(AnimalId::Dog, plot_center + Vec2::new(100.0, 0.0));
+    dog_only.pet(&mut cat_game.rng);
+    cat_game.animals.push(dog_only);
+    cat_game.next_pest_in = 0.01;
+    cat_game.next_robber_in = 999.0;
+    cat_game.update(0.02, &InputState::none());
+    assert_eq!(cat_game.pests.len(), 1);
+    assert_ne!(cat_game.animals[0].state, AnimalState::Chasing);
 
-#[test]
-fn crop_robbers_steal_unguarded_crops_unless_chased_by_dog_or_player() {
-    // 1. Active dog chases off crop robbers immediately.
-    let mut guarded = Game::new();
-    guarded.plots[0].till();
-    guarded.plots[0].plant(CropId::Wheat);
-    let center = guarded.plots[0].center();
-    let mut dog = Animal::new(AnimalId::Dog, center);
-    dog.pet(&mut guarded.rng);
-    guarded.animals.push(dog);
-    guarded.next_pest_in = 999.0;
-    guarded.next_robber_in = 0.01;
-    guarded.update(0.02, &InputState::none());
-    assert!(guarded.pests.is_empty());
-    assert_eq!(guarded.plots[0].crop, Some(CropId::Wheat));
+    // Add an active cat -> cat chases and stops the pest.
+    let mut cat = Animal::new(AnimalId::Cat, plot_center + Vec2::new(180.0, 0.0));
+    cat.pet(&mut cat_game.rng);
+    cat_game.animals.push(cat);
+    for _ in 0..30 {
+        cat_game.update(0.1, &InputState::none());
+    }
+    assert!(cat_game.pests.is_empty(), "cat should chase and stop the pest");
+    assert!(near(cat_game.plots[0].growth, 5.0));
 
-    // 2. Unguarded crop: robber appears and steals the plant if left alone.
+    // 3. Unguarded crop: robber steals the plant if left alone.
     let mut unguarded = Game::new();
     unguarded.plots[0].till();
     unguarded.plots[0].plant(CropId::Carrot);
@@ -352,16 +380,14 @@ fn crop_robbers_steal_unguarded_crops_unless_chased_by_dog_or_player() {
     unguarded.update(0.02, &InputState::none());
     assert_eq!(unguarded.pests.len(), 1);
     assert_eq!(unguarded.pests[0].kind, PestKind::Robber);
-    assert_eq!(unguarded.plots[0].crop, Some(CropId::Carrot));
 
-    // Advance past ROBBER_HEIST_SECS -> robber steals the whole crop.
-    for _ in 0..70 {
+    for _ in 0..80 {
         unguarded.update(0.1, &InputState::none());
     }
     assert!(unguarded.plots[0].crop.is_none());
     assert!(unguarded.pests.is_empty());
 
-    // 3. Player can chase a robber away before the heist completes.
+    // 4. Player can chase a robber away before the heist completes.
     let mut chased = Game::new();
     chased.plots[0].till();
     chased.plots[0].plant(CropId::Potato);
@@ -383,6 +409,29 @@ fn crop_robbers_steal_unguarded_crops_unless_chased_by_dog_or_player() {
 }
 
 #[test]
+fn animals_can_roam_the_entire_farm() {
+    let world = World::new();
+    let mut rng = Rng::new(31415);
+    let mut cow = Animal::new(AnimalId::Cow, Vec2::new(31.0 * TILE, 16.0 * TILE));
+    let mut left_pen = false;
+    for _ in 0..1200 {
+        cow.update(0.1, &world, &mut rng);
+        let pos = cow.vec();
+        assert!(
+            pos.x >= FARM_MIN_X as f32 * TILE
+                && pos.x <= (FARM_MAX_X + 1) as f32 * TILE
+                && pos.y >= FARM_MIN_Y as f32 * TILE
+                && pos.y <= (FARM_MAX_Y + 1) as f32 * TILE,
+            "animal must stay inside the farm bounds"
+        );
+        if pos.x < PEN_MIN_X as f32 * TILE - 16.0 {
+            left_pen = true;
+        }
+    }
+    assert!(left_pen, "animals should be able to roam outside the pen onto the farm");
+}
+
+#[test]
 fn pests_damage_an_unguarded_crop() {
     let mut game = Game::new();
     game.plots
@@ -394,9 +443,14 @@ fn pests_damage_an_unguarded_crop() {
     game.plots[0].water_remaining = 0.0;
 
     game.next_pest_in = 0.01;
+    game.next_robber_in = 999.0;
     game.update(0.02, &InputState::none());
-
     assert_eq!(game.pests.len(), 1, "a raid should leave a visible pest");
+
+    // Advance past PEST_RAID_SECS so the unguarded pest nibbles the crop.
+    for _ in 0..55 {
+        game.update(0.1, &InputState::none());
+    }
     assert!(
         game.plots[0].growth < 10.0,
         "pest damage sets the crop back"

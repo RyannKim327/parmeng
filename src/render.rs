@@ -332,7 +332,24 @@ fn draw_plots(game: &Game) {
             );
         }
 
-        if plot.is_mature() {
+        if plot.withered {
+            draw_line(
+                center.x - 24.0,
+                center.y - 24.0,
+                center.x - 16.0,
+                center.y - 16.0,
+                2.0,
+                rgb(196, 86, 76),
+            );
+            draw_line(
+                center.x - 16.0,
+                center.y - 24.0,
+                center.x - 24.0,
+                center.y - 16.0,
+                2.0,
+                rgb(196, 86, 76),
+            );
+        } else if plot.is_mature() {
             let pulse = (get_time() * 3.0).sin() * 0.5 + 0.5;
             draw_circle(
                 center.x,
@@ -341,13 +358,18 @@ fn draw_plots(game: &Game) {
                 rgba(255, 236, 150, (150.0 + pulse * 100.0) as u8),
             );
         } else if plot.crop.is_some() && !plot.is_watered() {
-            draw_circle(center.x - 20.0, center.y - 20.0, 3.0, rgb(228, 210, 160));
+            let dry_color = if plot.stressed {
+                rgb(234, 118, 86)
+            } else {
+                rgb(228, 210, 160)
+            };
+            draw_circle(center.x - 20.0, center.y - 20.0, 3.0, dry_color);
             draw_rectangle(
                 center.x - 22.0,
                 center.y - 17.0,
                 4.0,
                 8.0,
-                rgb(228, 210, 160),
+                dry_color,
             );
         }
     }
@@ -655,8 +677,16 @@ fn draw_crop(game: &Game, assets: &Assets, index: usize) {
         return;
     };
     let center = plot.center();
-    let dest = vec2(50.0, 50.0);
-    let tint = if plot.is_watered() || plot.is_mature() {
+    let dest = if plot.withered {
+        vec2(48.0, 36.0)
+    } else {
+        vec2(50.0, 50.0)
+    };
+    let tint = if plot.withered {
+        rgb(112, 92, 74)
+    } else if plot.stressed {
+        rgb(206, 182, 130)
+    } else if plot.is_watered() || plot.is_mature() {
         WHITE
     } else {
         rgb(226, 212, 186)
@@ -664,7 +694,7 @@ fn draw_crop(game: &Game, assets: &Assets, index: usize) {
     draw_texture_ex(
         assets.crop(crop, plot.visual_stage()),
         center.x - dest.x * 0.5,
-        center.y - dest.y * 0.66,
+        center.y - dest.y * if plot.withered { 0.52 } else { 0.66 },
         tint,
         DrawTextureParams {
             dest_size: Some(dest),
@@ -676,11 +706,16 @@ fn draw_crop(game: &Game, assets: &Assets, index: usize) {
 fn draw_animal(game: &Game, assets: &Assets, index: usize) {
     let animal = &game.animals[index];
     let pos = animal.vec();
-    let bob = (animal.anim_time * 5.0).sin()
-        * if animal.state == crate::animals::AnimalState::Walking {
-            1.5
-        } else {
-            0.5
+    let bob_speed = if animal.state == crate::animals::AnimalState::Chasing {
+        12.0
+    } else {
+        5.0
+    };
+    let bob = (animal.anim_time * bob_speed).sin()
+        * match animal.state {
+            crate::animals::AnimalState::Chasing => 2.5,
+            crate::animals::AnimalState::Walking => 1.5,
+            _ => 0.5,
         };
     draw_ellipse(pos.x, pos.y + 6.0, 28.0, 8.0, 0.0, rgba(40, 30, 30, 70));
     let dest = vec2(50.0, 37.0);
@@ -814,12 +849,12 @@ fn draw_pest(game: &Game, assets: &Assets, index: usize) {
     );
     if pest.target_plot.is_some() {
         let pulse = ((get_time() * 7.0).sin() * 0.5 + 0.5) as f32;
-        draw_circle(
-            pos.x,
-            pos.y - dest.y * 0.5 - 6.0,
-            5.0,
-            rgba(220, 64, 58, (160.0 + pulse * 90.0) as u8),
-        );
+        let badge = if pest.kind == crate::pests::PestKind::Robber {
+            rgba(220, 64, 58, (160.0 + pulse * 90.0) as u8)
+        } else {
+            rgba(232, 148, 56, (160.0 + pulse * 90.0) as u8)
+        };
+        draw_circle(pos.x, pos.y - dest.y * 0.5 - 6.0, 5.0, badge);
         draw_rectangle(pos.x - 1.0, pos.y - dest.y * 0.5 - 9.5, 2.0, 4.5, WHITE);
         draw_rectangle(pos.x - 1.0, pos.y - dest.y * 0.5 - 4.0, 2.0, 1.5, WHITE);
     }

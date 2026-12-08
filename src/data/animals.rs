@@ -88,14 +88,17 @@ impl AnimalDef {
                     self.radius as i32 / 32
                 )
             }
-            Passive::Guardian { strength } => {
+            Passive::Guardian { .. } => {
                 format!(
-                    "{:.0}% chance to chase off thieves & robbers",
-                    strength * 100.0
+                    "Chases crop robbers within {}m",
+                    self.radius as i32 / 32
                 )
             }
-            Passive::PestControl { chance } => {
-                format!("{:.0}% chance to stop pests nearby", chance * 100.0)
+            Passive::PestControl { .. } => {
+                format!(
+                    "Chases pests within {}m",
+                    self.radius as i32 / 32
+                )
             }
             Passive::Mutation { chance } => {
                 format!(
@@ -134,8 +137,8 @@ pub const ANIMALS: [AnimalDef; 5] = [
         name: "Dog",
         price: 550,
         ability: Passive::Guardian { strength: 1.0 },
-        radius: 250.0,
-        speed: 34.0,
+        radius: 560.0,
+        speed: 38.0,
         body: (166, 112, 62),
         accent: (96, 62, 34),
     },
@@ -143,9 +146,9 @@ pub const ANIMALS: [AnimalDef; 5] = [
         id: AnimalId::Cat,
         name: "Cat",
         price: 350,
-        ability: Passive::PestControl { chance: 0.75 },
-        radius: 230.0,
-        speed: 30.0,
+        ability: Passive::PestControl { chance: 1.0 },
+        radius: 560.0,
+        speed: 34.0,
         body: (198, 158, 112),
         accent: (108, 82, 58),
     },

@@ -105,16 +105,15 @@ impl World {
             self.set(x, GATE_Y, TileKind::Gate);
         }
 
-        // Animal pen fence ring, with one gap for the player.
+        // Open-front animal pen so animals can shelter inside and roam or
+        // chase pests/robbers straight out across the entire farm.
         for x in 28..=34 {
             self.set(x, 11, TileKind::Fence);
             self.set(x, 21, TileKind::Fence);
         }
         for y in 11..=21 {
-            self.set(28, y, TileKind::Fence);
             self.set(34, y, TileKind::Fence);
         }
-        self.set(PEN_GAP.0, PEN_GAP.1, TileKind::Grass);
 
         // Building footprints are solid.
         for building in BUILDINGS {

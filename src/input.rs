@@ -75,6 +75,7 @@ impl InputState {
             KeyCode::Key6,
             KeyCode::Key7,
             KeyCode::Key8,
+            KeyCode::Key9,
         ];
         for (i, key) in digits.iter().enumerate() {
             if is_key_pressed(*key) {
@@ -107,13 +108,14 @@ impl InputState {
     }
 }
 
-pub const HOTBAR_SLOTS: usize = 2 + crate::data::CROPS.len();
+pub const HOTBAR_SLOTS: usize = 3 + crate::data::CROPS.len();
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SelectedTool {
     Hoe,
     WateringCan,
     Seed(crate::data::CropId),
+    Backpack,
 }
 
 impl SelectedTool {
@@ -121,11 +123,11 @@ impl SelectedTool {
         match slot {
             0 => SelectedTool::Hoe,
             1 => SelectedTool::WateringCan,
-            n => {
+            n if n < 2 + crate::data::CROPS.len() => {
                 let crops = crate::data::CropId::ALL;
-                let idx = (n - 2).min(crops.len() - 1);
-                SelectedTool::Seed(crops[idx])
+                SelectedTool::Seed(crops[n - 2])
             }
+            _ => SelectedTool::Backpack,
         }
     }
 }

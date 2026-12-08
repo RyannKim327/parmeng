@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
 
+use crate::config::WILTED_PRICE_DIVISOR;
+
 use super::crops::CropId;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -22,10 +24,16 @@ pub enum ItemId {
     GoldenTomato,
     GoldenCorn,
     GoldenPumpkin,
+    WiltedWheat,
+    WiltedCarrot,
+    WiltedPotato,
+    WiltedTomato,
+    WiltedCorn,
+    WiltedPumpkin,
 }
 
 impl ItemId {
-    pub const ALL: [ItemId; 18] = [
+    pub const ALL: [ItemId; 24] = [
         ItemId::WheatSeed,
         ItemId::CarrotSeed,
         ItemId::PotatoSeed,
@@ -44,6 +52,12 @@ impl ItemId {
         ItemId::GoldenTomato,
         ItemId::GoldenCorn,
         ItemId::GoldenPumpkin,
+        ItemId::WiltedWheat,
+        ItemId::WiltedCarrot,
+        ItemId::WiltedPotato,
+        ItemId::WiltedTomato,
+        ItemId::WiltedCorn,
+        ItemId::WiltedPumpkin,
     ];
 
     pub const fn seed_for(crop: CropId) -> Self {
@@ -92,14 +106,51 @@ impl ItemId {
         )
     }
 
+    /// Lower-value variation produced when a crop goes too long without water.
+    pub const fn wilted_for(crop: CropId) -> Self {
+        match crop {
+            CropId::Wheat => ItemId::WiltedWheat,
+            CropId::Carrot => ItemId::WiltedCarrot,
+            CropId::Potato => ItemId::WiltedPotato,
+            CropId::Tomato => ItemId::WiltedTomato,
+            CropId::Corn => ItemId::WiltedCorn,
+            CropId::Pumpkin => ItemId::WiltedPumpkin,
+        }
+    }
+
+    pub const fn is_wilted(self) -> bool {
+        matches!(
+            self,
+            ItemId::WiltedWheat
+                | ItemId::WiltedCarrot
+                | ItemId::WiltedPotato
+                | ItemId::WiltedTomato
+                | ItemId::WiltedCorn
+                | ItemId::WiltedPumpkin
+        )
+    }
+
     pub const fn crop(self) -> Option<CropId> {
         match self {
-            ItemId::WheatSeed | ItemId::Wheat | ItemId::GoldenWheat => Some(CropId::Wheat),
-            ItemId::CarrotSeed | ItemId::Carrot | ItemId::GoldenCarrot => Some(CropId::Carrot),
-            ItemId::PotatoSeed | ItemId::Potato | ItemId::GoldenPotato => Some(CropId::Potato),
-            ItemId::TomatoSeed | ItemId::Tomato | ItemId::GoldenTomato => Some(CropId::Tomato),
-            ItemId::CornSeed | ItemId::Corn | ItemId::GoldenCorn => Some(CropId::Corn),
-            ItemId::PumpkinSeed | ItemId::Pumpkin | ItemId::GoldenPumpkin => Some(CropId::Pumpkin),
+            ItemId::WheatSeed | ItemId::Wheat | ItemId::GoldenWheat | ItemId::WiltedWheat => {
+                Some(CropId::Wheat)
+            }
+            ItemId::CarrotSeed | ItemId::Carrot | ItemId::GoldenCarrot | ItemId::WiltedCarrot => {
+                Some(CropId::Carrot)
+            }
+            ItemId::PotatoSeed | ItemId::Potato | ItemId::GoldenPotato | ItemId::WiltedPotato => {
+                Some(CropId::Potato)
+            }
+            ItemId::TomatoSeed | ItemId::Tomato | ItemId::GoldenTomato | ItemId::WiltedTomato => {
+                Some(CropId::Tomato)
+            }
+            ItemId::CornSeed | ItemId::Corn | ItemId::GoldenCorn | ItemId::WiltedCorn => {
+                Some(CropId::Corn)
+            }
+            ItemId::PumpkinSeed
+            | ItemId::Pumpkin
+            | ItemId::GoldenPumpkin
+            | ItemId::WiltedPumpkin => Some(CropId::Pumpkin),
         }
     }
 
@@ -125,6 +176,8 @@ impl ItemId {
             format!("{} Seeds", crop.def().name)
         } else if self.is_golden() {
             format!("Golden {}", crop.def().name)
+        } else if self.is_wilted() {
+            format!("Wilted {}", crop.def().name)
         } else {
             crop.def().name.to_string()
         }
@@ -150,6 +203,12 @@ impl ItemId {
             ItemId::GoldenTomato => "GT",
             ItemId::GoldenCorn => "GK",
             ItemId::GoldenPumpkin => "GU",
+            ItemId::WiltedWheat => "WW",
+            ItemId::WiltedCarrot => "WC",
+            ItemId::WiltedPotato => "WP",
+            ItemId::WiltedTomato => "WT",
+            ItemId::WiltedCorn => "WK",
+            ItemId::WiltedPumpkin => "WU",
         }
     }
 
@@ -158,6 +217,10 @@ impl ItemId {
             return (248, 208, 84);
         }
         let def = self.crop().expect("crop item").def();
+        if self.is_wilted() {
+            let (r, g, b) = def.fruit;
+            return (r / 2 + 30, g / 2 + 24, b / 2 + 12);
+        }
         if self.is_seed() {
             // Seed packets are a muted version of the produce colour.
             let (r, g, b) = def.fruit;
@@ -173,6 +236,8 @@ impl ItemId {
             let def = crop.def();
             if self.is_golden() {
                 def.sell_price * def.mutant_multiplier
+            } else if self.is_wilted() {
+                (def.sell_price / WILTED_PRICE_DIVISOR).max(1)
             } else {
                 def.sell_price
             }
