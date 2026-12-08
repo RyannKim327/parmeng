@@ -1,0 +1,17 @@
+[package]
+name = "parmbel"
+version = "0.1.0"
+edition = "2024"
+description = "Parmbel - a cozy 2D pixel-art farm life prototype"
+
+[dependencies]
+macroquad = "0.4.16"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# Keep iteration fast in debug, but make the game run smoothly.
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 2
